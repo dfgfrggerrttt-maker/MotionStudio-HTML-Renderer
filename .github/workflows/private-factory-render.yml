@@ -169,6 +169,20 @@ jobs:
             exit 1
           }
 
+      - name: Preserve failed render diagnostics in the private repository
+        if: failure() && hashFiles('render.log') != ''
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_FACTORY_WRITE_TOKEN }}
+        shell: bash
+        run: |
+          TAG="motion-debug-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$TAG" render.log \
+            --repo "$PRIVATE_REPO" \
+            --title "Private MotionStudio diagnostics $JOB_ID" \
+            --notes "Private diagnostic log for failed render. This asset is stored only in the private factory repository." \
+            --target "$PRIVATE_REF"
+          echo "Private diagnostics stored: $TAG"
+
       - name: Verify MP4 structure
         env:
           NO_TTS: ${{ inputs.no_tts }}
