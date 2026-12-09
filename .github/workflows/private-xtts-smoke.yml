@@ -1,0 +1,171 @@
+name: Private XTTS Voice Smoke Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      private_ref:
+        description: "Private factory branch or commit to test"
+        required: true
+        default: "ai-content-factory-integration"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: private-xtts-smoke
+  cancel-in-progress: false
+
+jobs:
+  xtts-smoke:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      USE_XTTS: "1"
+      XTTS_SPEED: "1.05"
+      XTTS_NUM_THREADS: "2"
+      COQUI_TOS_AGREED: "1"
+      TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: "1"
+      PYTHONPATH: ${{ github.workspace }}/private-src/ai_factory/tts_compat
+
+    steps:
+      - name: Checkout public renderer
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate private read token
+        env:
+          PRIVATE_FACTORY_READ_TOKEN: ${{ secrets.PRIVATE_FACTORY_READ_TOKEN }}
+        run: |
+          if [[ -z "$PRIVATE_FACTORY_READ_TOKEN" ]]; then
+            echo "::error::Add PRIVATE_FACTORY_READ_TOKEN to this repository's Actions secrets."
+            exit 1
+          fi
+
+      - name: Checkout private factory (read-only token)
+        uses: actions/checkout@v4
+        with:
+          repository: dfgfrggerrttt-maker/YouTube-Automation-Factory
+          ref: ${{ inputs.private_ref }}
+          token: ${{ secrets.PRIVATE_FACTORY_READ_TOKEN }}
+          path: private-src
+          persist-credentials: false
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg fontconfig fonts-dejavu-core fonts-noto-core \
+            fonts-noto-extra fonts-noto-cjk
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            private-src/telegram-video-bot/requirements.txt
+            private-src/ai_factory/requirements-xtts.txt
+
+      - name: Install CPU PyTorch and MotionStudio runtime
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r private-src/telegram-video-bot/requirements.txt
+          python -m pip install -r private-src/ai_factory/requirements-xtts.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Restore XTTS-v2 model cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/share/tts
+            ~/.cache/huggingface
+          key: xtts-v2-smoke-py311-v1
+
+      - name: Decode and validate private cloned voices
+        run: python private-src/ai_factory/prepare_voice_assets.py
+
+      - name: Create bilingual smoke-test HTML
+        run: |
+          mkdir -p private-src/xtts-smoke-output
+          cat > private-src/xtts-smoke-output/bilingual-smoke.html <<'HTML'
+          <!doctype html>
+          <html lang="ar" dir="rtl">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <style>
+              * { box-sizing: border-box; }
+              html, body { margin: 0; width: 1080px; height: 1920px; overflow: hidden; }
+              body { font-family: "Noto Sans Arabic", "DejaVu Sans", sans-serif; background: #f5f0e8; color: #242424; }
+              .scene { width: 1080px; height: 1920px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 100px; text-align: center; }
+              .scene + .scene { background: #fff; }
+              h1 { font-size: 78px; margin: 0 0 55px; }
+              p { font-size: 48px; line-height: 1.5; }
+            </style>
+          </head>
+          <body>
+            <section class="scene" data-min-duration="4" data-narration="هذا اختبار للصوت العربي المستنسخ. نتحقق الآن من وضوح النطق وجودة ملف الصوت الناتج داخل محرك موشن ستوديو.">
+              <h1>اختبار الصوت العربي</h1>
+              <p>XTTS-v2 · Arabic cloned voice</p>
+            </section>
+            <section class="scene" lang="en" dir="ltr" data-min-duration="4" data-narration="This is an English cloned voice test. We are checking speech generation and audio output inside the MotionStudio rendering engine.">
+              <h1>English Voice Test</h1>
+              <p>XTTS-v2 · English cloned voice</p>
+            </section>
+          </body>
+          </html>
+          HTML
+
+      - name: Render with private Arabic and English cloned voices
+        working-directory: private-src/telegram-video-bot
+        env:
+          XTTS_AR_VOICE_WAV: ${{ github.workspace }}/private-src/ai_factory/voices/ar_voice_girl.wav
+          XTTS_EN_VOICE_WAV: ${{ github.workspace }}/private-src/ai_factory/voices/en_voice_girl.wav
+        run: |
+          mkdir -p output
+          python engine/html_motion_engineT.py \
+            ../xtts-smoke-output/bilingual-smoke.html \
+            --out output/xtts-bilingual-smoke.mp4
+          test -s output/xtts-bilingual-smoke.mp4
+
+      - name: Verify video, audio, duration and dimensions
+        working-directory: private-src/telegram-video-bot
+        run: |
+          ffprobe -v error -show_entries format=duration,size:stream=codec_type,codec_name,width,height \
+            -of json output/xtts-bilingual-smoke.mp4 | tee output/xtts-smoke-probe.json
+          python - <<'PY'
+          import json, subprocess
+          p = "output/xtts-bilingual-smoke.mp4"
+          data = json.loads(subprocess.check_output([
+              "ffprobe", "-v", "error", "-show_entries",
+              "format=duration:stream=codec_type,codec_name,width,height",
+              "-of", "json", p
+          ], text=True))
+          streams = data["streams"]
+          video = next((s for s in streams if s.get("codec_type") == "video"), None)
+          audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+          duration = float(data["format"]["duration"])
+          assert video and video.get("codec_name") == "h264", "H.264 video missing"
+          assert (video.get("width"), video.get("height")) == (1080, 1920), "Unexpected dimensions"
+          assert audio and audio.get("codec_name") in {"aac", "mp3"}, "Audio stream missing"
+          assert duration >= 5, f"Unexpectedly short output: {duration}"
+          print(f"PASS: {duration:.2f}s, 1080x1920, {video['codec_name']} + {audio['codec_name']}")
+          PY
+
+      - name: Upload smoke-test MP4 only
+        uses: actions/upload-artifact@v4
+        with:
+          name: private-xtts-bilingual-smoke
+          path: private-src/telegram-video-bot/output/xtts-bilingual-smoke.mp4
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+      - name: Remove decoded private voice samples
+        if: always()
+        run: |
+          rm -f private-src/ai_factory/voices/ar_voice_girl.wav
+          rm -f private-src/ai_factory/voices/en_voice_girl.wav
