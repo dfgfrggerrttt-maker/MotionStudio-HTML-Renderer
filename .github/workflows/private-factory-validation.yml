@@ -1,0 +1,45 @@
+name: Validate Private AI Factory Integration
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/private-factory-validation.yml"
+  workflow_dispatch:
+    inputs:
+      private_ref:
+        description: "Private factory branch to validate"
+        required: true
+        default: "ai-content-factory-integration"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout public renderer
+        uses: actions/checkout@v4
+      - name: Checkout private factory source
+        uses: actions/checkout@v4
+        with:
+          repository: dfgfrggerrttt-maker/YouTube-Automation-Factory
+          ref: ${{ inputs.private_ref || 'ai-content-factory-integration' }}
+          token: ${{ secrets.PRIVATE_FACTORY_READ_TOKEN }}
+          path: private-src
+          persist-credentials: false
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile private factory modules
+        env:
+          PYTHONPATH: private-src
+        run: python -m compileall -q private-src/ai_factory
+      - name: Run offline regression suite
+        env:
+          PYTHONPATH: private-src
+        run: python -m unittest discover -s private-src/ai_factory/tests -v
