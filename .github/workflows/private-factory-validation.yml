@@ -17,6 +17,7 @@ permissions:
   contents: read
 
 jobs:
+  # Always validate the active private factory integration branch.
   validate:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
