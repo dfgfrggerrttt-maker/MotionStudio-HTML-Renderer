@@ -17,7 +17,8 @@ permissions:
   contents: read
 
 jobs:
-  # Always validate the active private factory integration branch.
+  # Validate the active private factory integration branch before integration runs.
+# Includes the renderer queue conflict and channel-scoped publisher regression tests.
   validate:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
