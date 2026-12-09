@@ -1,0 +1,212 @@
+name: Private Factory HTML Render (XTTS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        description: "Queued render id (YYYYMMDD-HHMMSS-hex6)"
+        required: true
+        type: string
+      jobs_branch:
+        description: "Private branch containing jobs/<job_id>/input.html"
+        required: true
+        default: "render-jobs"
+        type: string
+      private_ref:
+        description: "Private factory ref containing the engine's XTTS adapter and voice assets"
+        required: true
+        default: "audit-hardening-2026-12"
+        type: string
+      no_tts:
+        description: "Render visuals only (skip cloned narration)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: private-factory-render-${{ inputs.job_id }}
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      JOB_ID: ${{ inputs.job_id }}
+      NO_TTS: ${{ inputs.no_tts }}
+      PRIVATE_REF: ${{ inputs.private_ref }}
+      PRIVATE_REPO: dfgfrggerrttt-maker/YouTube-Automation-Factory
+    steps:
+      - name: Validate render request
+        shell: bash
+        run: |
+          [[ "$JOB_ID" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{6}$ ]] || {
+            echo "::error::Invalid job id. Expected YYYYMMDD-HHMMSS-hex6."
+            exit 1
+          }
+          [[ -n "$PRIVATE_REF" ]] || {
+            echo "::error::Private ref is required."
+            exit 1
+          }
+
+      - name: Checkout public renderer
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check private repository secrets
+        env:
+          PRIVATE_FACTORY_READ_TOKEN: ${{ secrets.PRIVATE_FACTORY_READ_TOKEN }}
+          PRIVATE_FACTORY_WRITE_TOKEN: ${{ secrets.PRIVATE_FACTORY_WRITE_TOKEN }}
+        run: |
+          [[ -n "$PRIVATE_FACTORY_READ_TOKEN" ]] || {
+            echo "::error::Missing PRIVATE_FACTORY_READ_TOKEN secret."
+            exit 1
+          }
+          [[ -n "$PRIVATE_FACTORY_WRITE_TOKEN" ]] || {
+            echo "::error::Missing PRIVATE_FACTORY_WRITE_TOKEN secret."
+            exit 1
+          }
+
+      - name: Checkout private factory code and voice adapter
+        uses: actions/checkout@v4
+        with:
+          repository: dfgfrggerrttt-maker/YouTube-Automation-Factory
+          ref: ${{ inputs.private_ref }}
+          token: ${{ secrets.PRIVATE_FACTORY_READ_TOKEN }}
+          path: private-src
+          persist-credentials: false
+
+      - name: Checkout private queued HTML and its assets
+        uses: actions/checkout@v4
+        with:
+          repository: dfgfrggerrttt-maker/YouTube-Automation-Factory
+          ref: ${{ inputs.jobs_branch }}
+          token: ${{ secrets.PRIVATE_FACTORY_READ_TOKEN }}
+          path: private-jobs
+          persist-credentials: false
+
+      - name: Validate private HTML input
+        shell: bash
+        run: |
+          INPUT="private-jobs/jobs/$JOB_ID/input.html"
+          test -s "$INPUT" || {
+            echo "::error::Private HTML input not found for job $JOB_ID."
+            exit 1
+          }
+          SIZE=$(wc -c < "$INPUT")
+          (( SIZE <= 5242880 )) || {
+            echo "::error::HTML input exceeds the 5 MiB limit."
+            exit 1
+          }
+          echo "Private HTML input validated (size: $SIZE bytes)."
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg fontconfig fonts-dejavu-core fonts-noto-core \
+            fonts-noto-extra fonts-noto-cjk
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Restore Chromium and XTTS model cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/ms-playwright
+            ~/.local/share/tts
+            ~/.cache/huggingface
+          key: motionstudio-private-xtts-py311-v1
+
+      - name: Install renderer runtime
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Install private XTTS runtime
+        if: ${{ !inputs.no_tts }}
+        run: |
+          python -m pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r private-src/ai_factory/requirements-xtts.txt
+
+      - name: Decode private cloned voice assets
+        if: ${{ !inputs.no_tts }}
+        run: python private-src/ai_factory/prepare_voice_assets.py
+
+      - name: Render private HTML with MotionStudio
+        shell: bash
+        env:
+          USE_XTTS: ${{ inputs.no_tts && '0' || '1' }}
+          PYTHONPATH: ${{ github.workspace }}/private-src/ai_factory/tts_compat
+          XTTS_AR_VOICE_WAV: ${{ github.workspace }}/private-src/ai_factory/voices/ar_voice_girl.wav
+          XTTS_EN_VOICE_WAV: ${{ github.workspace }}/private-src/ai_factory/voices/en_voice_girl.wav
+          XTTS_NUM_THREADS: "2"
+        run: |
+          mkdir -p output
+          ARGS=()
+          if [[ "$NO_TTS" == "true" ]]; then
+            ARGS+=(--no-tts)
+          fi
+          if ! python engine/html_motion_engineT.py \
+            "private-jobs/jobs/$JOB_ID/input.html" \
+            --out "output/$JOB_ID.mp4" \
+            "${ARGS[@]}" > render.log 2>&1; then
+            echo "::error::MotionStudio render failed. Private narration and render logs were not exposed in the public workflow log."
+            exit 1
+          fi
+          test -s "output/$JOB_ID.mp4" || {
+            echo "::error::Renderer did not produce an MP4."
+            exit 1
+          }
+
+      - name: Verify MP4 structure
+        env:
+          NO_TTS: ${{ inputs.no_tts }}
+        run: |
+          ffprobe -v error -show_entries format=duration,size:stream=codec_type,codec_name,width,height \
+            -of json "output/$JOB_ID.mp4" > output/probe.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          data = json.loads(Path("output/probe.json").read_text())
+          streams = data.get("streams", [])
+          video = next((s for s in streams if s.get("codec_type") == "video"), None)
+          audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+          duration = float(data.get("format", {}).get("duration", 0))
+          assert video and video.get("codec_name") == "h264", "H.264 video stream missing"
+          assert (video.get("width"), video.get("height")) == (1080, 1920), "Expected 1080x1920 video"
+          assert duration > 0.1, f"Invalid video duration: {duration}"
+          if __import__("os").environ.get("NO_TTS", "false").lower() != "true":
+              assert audio and audio.get("codec_name") in {"aac", "mp3"}, "Cloned narration audio stream missing"
+          print(f"PASS: {duration:.2f}s, 1080x1920, H.264; audio={'present' if audio else 'disabled'}")
+          PY
+
+      - name: Store MP4 as a private release asset
+        env:
+          GH_TOKEN: ${{ secrets.PRIVATE_FACTORY_WRITE_TOKEN }}
+        shell: bash
+        run: |
+          TAG="motion-render-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$TAG" "output/$JOB_ID.mp4" \
+            --repo "$PRIVATE_REPO" \
+            --title "MotionStudio render $JOB_ID" \
+            --notes "Rendered by the public MotionStudio runner. Source HTML and output remain in the private factory repository." \
+            --target "$PRIVATE_REF"
+          echo "Private release created: $TAG"
+
+      - name: Remove decoded private voice files
+        if: always()
+        run: |
+          rm -f private-src/ai_factory/voices/ar_voice_girl.wav
+          rm -f private-src/ai_factory/voices/en_voice_girl.wav
