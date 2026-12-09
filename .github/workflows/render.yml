@@ -1,0 +1,106 @@
+name: MotionStudio HTML Render
+
+on:
+  workflow_dispatch:
+    inputs:
+      html_path:
+        description: "HTML file inside input/, e.g. input/episode.html"
+        required: true
+        default: "input/episode.html"
+        type: string
+      no_tts:
+        description: "Disable narration for this render"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: motionstudio-render
+  cancel-in-progress: false
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    env:
+      HTML_PATH: ${{ inputs.html_path }}
+      NO_TTS: ${{ inputs.no_tts }}
+
+    steps:
+      - name: Checkout renderer
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg fontconfig fonts-dejavu-core \
+            fonts-noto-core fonts-noto-extra fonts-noto-cjk
+
+      - name: Install Python and Chromium
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m playwright install --with-deps chromium
+
+      - name: Validate HTML input
+        run: |
+          case "$HTML_PATH" in
+            input/*.html) ;;
+            *) echo "HTML must be inside input/"; exit 1 ;;
+          esac
+
+          case "$HTML_PATH" in
+            *..*) echo "Invalid path"; exit 1 ;;
+          esac
+
+          test -s "$HTML_PATH" || {
+            echo "HTML file not found: $HTML_PATH"
+            exit 1
+          }
+
+          test "$(wc -c < "$HTML_PATH")" -le 5242880 || {
+            echo "HTML file exceeds 5 MiB"
+            exit 1
+          }
+
+      - name: Check engine syntax
+        run: python -m py_compile engine/html_motion_engineT.py
+
+      - name: Render MP4
+        run: |
+          mkdir -p output
+          ARGS=()
+          if [[ "$NO_TTS" == "true" ]]; then
+            ARGS+=(--no-tts)
+          fi
+
+          python engine/html_motion_engineT.py \
+            "$HTML_PATH" \
+            --out output/motionstudio-render.mp4 \
+            "${ARGS[@]}"
+
+          test -s output/motionstudio-render.mp4
+          ffprobe -v error \
+            -show_entries format=duration,size \
+            -of default=noprint_wrappers=1 \
+            output/motionstudio-render.mp4
+
+      - name: Upload MP4 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: motionstudio-render
+          path: output/motionstudio-render.mp4
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

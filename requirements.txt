@@ -1,0 +1,7 @@
+# Required for HTML -> MP4 rendering
+playwright>=1.48,<2
+edge-tts>=7,<9
+
+# Optional features for auto_editor_v4.py:
+# faster-whisper>=1.1,<2
+# opencv-python-headless>=4.10,<5
