@@ -147,8 +147,6 @@ jobs:
         shell: bash
         env:
           USE_XTTS: ${{ inputs.no_tts && '0' || '1' }}
-          COQUI_TOS_AGREED: "1"
-          TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD: "1"
           PYTHONPATH: ${{ github.workspace }}/private-src/ai_factory/tts_compat
           XTTS_AR_VOICE_WAV: ${{ github.workspace }}/private-src/ai_factory/voices/ar_voice_girl.wav
           XTTS_EN_VOICE_WAV: ${{ github.workspace }}/private-src/ai_factory/voices/en_voice_girl.wav
