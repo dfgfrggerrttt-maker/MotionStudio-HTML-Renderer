@@ -1,0 +1,54 @@
+name: Validate Public Factory Runner Integration
+
+on:
+  push:
+    branches:
+      - factory-orchestrator-runner
+    paths:
+      - ".github/workflows/private-ai-factory-*.yml"
+      - ".github/workflows/validate-public-factory-runner.yml"
+      - "docs/PUBLIC_FACTORY_RUNNER.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout public runner branch
+        uses: actions/checkout@v4
+
+      - name: Checkout private factory integration branch
+        uses: actions/checkout@v4
+        with:
+          repository: dfgfrggerrttt-maker/YouTube-Automation-Factory
+          ref: ai-content-factory-integration
+          token: ${{ secrets.PRIVATE_FACTORY_READ_TOKEN }}
+          path: private-src
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Validate workflow YAML syntax
+        run: |
+          ruby -e 'require "yaml"; ARGV.each { |f| YAML.load_file(f, aliases: true); puts "PASS: #{f}" }' \
+            .github/workflows/private-ai-factory-main.yml \
+            .github/workflows/private-ai-factory-orchestrator.yml \
+            .github/workflows/private-ai-factory-telegram.yml \
+            .github/workflows/validate-public-factory-runner.yml
+
+      - name: Compile private factory modules
+        env:
+          PYTHONPATH: ${{ github.workspace }}/private-src
+        run: python -m compileall -q private-src/ai_factory
+
+      - name: Run private factory regression tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/private-src
+        run: python -m unittest discover -s private-src/ai_factory/tests -v
