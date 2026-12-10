@@ -1,0 +1,141 @@
+name: Private AI Factory Telegram Approval Poller
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/5 * * * *"
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: private-ai-factory-telegram-poller
+  cancel-in-progress: false
+
+jobs:
+  poll:
+    if: ${{ vars.PUBLIC_FACTORY_RUNNER_ENABLED == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      PYTHONPATH: ${{ github.workspace }}/private-src
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+      MOTIONSTUDIO_FACTORY_REPOSITORY: dfgfrggerrttt-maker/YouTube-Automation-Factory
+      MOTIONSTUDIO_RENDERER_PRIVATE_REF: ai-content-factory-integration
+      MOTIONSTUDIO_RENDERER_DISPATCH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout private AI Content Factory source
+        id: private
+        uses: actions/checkout@v4
+        with:
+          repository: dfgfrggerrttt-maker/YouTube-Automation-Factory
+          ref: ai-content-factory-integration
+          token: ${{ secrets.PRIVATE_FACTORY_READ_TOKEN }}
+          path: private-src
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Validate approval polling secrets
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_REVIEW_CHAT_ID: ${{ secrets.TELEGRAM_REVIEW_CHAT_ID }}
+          TELEGRAM_APPROVER_IDS: ${{ secrets.TELEGRAM_APPROVER_IDS }}
+        run: |
+          python - <<'PY'
+          import os
+          required = ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY",
+                      "TELEGRAM_BOT_TOKEN", "TELEGRAM_REVIEW_CHAT_ID",
+                      "TELEGRAM_APPROVER_IDS"]
+          missing = [name for name in required if not os.getenv(name)]
+          if missing:
+              raise SystemExit("Missing public-runner Actions secrets: " + ", ".join(missing))
+          PY
+
+      - name: Process Telegram approval callbacks
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_APPROVER_IDS: ${{ secrets.TELEGRAM_APPROVER_IDS }}
+        run: |
+          python - <<'PY'
+          import contextlib
+          import io
+          from ai_factory.telegram import poll_callbacks
+          try:
+              with contextlib.redirect_stdout(io.StringIO()):
+                  result = poll_callbacks()
+              print("Telegram callback poll completed; handled:", result.get("handled", 0))
+          except Exception as exc:
+              print("Telegram callback poll failed: " + type(exc).__name__)
+              raise SystemExit(1)
+          PY
+
+      - name: Detect pending revision requests
+        id: revisions
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          from ai_factory.store import SupabaseStore
+          rows = SupabaseStore().select(
+              "factory_jobs", select="job_id",
+              status="eq.revision_requested",
+              approval_status="eq.revision_requested",
+              limit="1",
+          )
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("pending=" + ("true" if rows else "false") + "\n")
+          print("Pending revision exists:", bool(rows))
+          PY
+
+      - name: Validate revision processing secrets
+        if: steps.revisions.outputs.pending == 'true'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PRIVATE_FACTORY_WRITE_TOKEN: ${{ secrets.PRIVATE_FACTORY_WRITE_TOKEN }}
+        run: |
+          test -n "$GEMINI_API_KEY" || { echo "::error::Missing GEMINI_API_KEY"; exit 1; }
+          test -n "$PRIVATE_FACTORY_WRITE_TOKEN" || { echo "::error::Missing PRIVATE_FACTORY_WRITE_TOKEN"; exit 1; }
+
+      - name: Install FFmpeg for revision video inspection
+        if: steps.revisions.outputs.pending == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Rebuild requested revisions through public MotionStudio
+        if: steps.revisions.outputs.pending == 'true'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_REVIEW_CHAT_ID: ${{ secrets.TELEGRAM_REVIEW_CHAT_ID }}
+          TELEGRAM_APPROVER_IDS: ${{ secrets.TELEGRAM_APPROVER_IDS }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PRIVATE_FACTORY_WRITE_TOKEN: ${{ secrets.PRIVATE_FACTORY_WRITE_TOKEN }}
+          MOTIONSTUDIO_FACTORY_WRITE_TOKEN: ${{ secrets.PRIVATE_FACTORY_WRITE_TOKEN }}
+          MOTIONSTUDIO_FACTORY_SOURCE_SHA: ${{ steps.private.outputs.commit }}
+          MOTIONSTUDIO_RENDERER_PRIVATE_REF: ai-content-factory-integration
+        run: |
+          python - <<'PY'
+          import contextlib
+          import io
+          from ai_factory.pipeline import run_revisions
+          try:
+              with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                  result = run_revisions()
+              print("Revision processing completed:", result.get("revisions_completed", 0))
+          except Exception as exc:
+              print("Private revision processing failed: " + type(exc).__name__)
+              raise SystemExit(1)
+          PY
