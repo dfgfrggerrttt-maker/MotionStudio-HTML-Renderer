@@ -32,6 +32,8 @@ factory repository are not automatically available to this public repository.
 | `TELEGRAM_REVIEW_CHAT_ID` | Private review chat |
 | `TELEGRAM_APPROVER_IDS` | Allow-list of Telegram approvers |
 
+After adding the required secrets, create the Actions repository variable `PUBLIC_FACTORY_RUNNER_ENABLED` with value `true`. Both scheduled public jobs are gated by this variable and remain idle until it is enabled. Leave it unset while configuring or testing.
+
 Optional source credentials can also be added when their use is permitted:
 `PRODUCT_HUNT_API_TOKEN`, `REDDIT_CLIENT_ID`, and `REDDIT_CLIENT_SECRET`.
 Their opt-in variables remain false unless deliberately changed.
@@ -49,6 +51,7 @@ values in workflow YAML, source files, logs, or chat messages.
    and runs offline regression tests without contacting Gemini, Supabase or Telegram.
 4. After validation succeeds and the required secrets are present, run `daily`.
 5. Confirm the generated video arrives in the configured Telegram review chat.
+6. Set `PUBLIC_FACTORY_RUNNER_ENABLED=true` to activate the daily Main Workflow and five-minute Telegram poller.
 
 The Main Workflow keeps the configured daily 00:20 Asia/Baghdad schedule and dispatches the channel workflow on this same public runner. The Telegram poller retains its five-minute schedule. The channel workflow can also be started manually in validate or daily mode. YouTube publishing is intentionally not moved into this public workflow and remains separately gated by the private publisher's explicit
 `ENABLE_LIVE_PUBLISHING=true` switch.
