@@ -1,0 +1,132 @@
+name: Private AI Factory Orchestrator
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Validate code only, or run the full AI Technology production cycle"
+        required: true
+        type: choice
+        options:
+          - validate
+          - daily
+        default: validate
+      private_ref:
+        description: "Private factory branch to execute"
+        required: true
+        type: string
+        default: ai-content-factory-integration
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: private-ai-factory-orchestrator
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      PYTHONPATH: ${{ github.workspace }}/private-src
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-2.5-flash' }}
+      PRODUCT_HUNT_COMMERCIAL_APPROVED: ${{ vars.PRODUCT_HUNT_COMMERCIAL_APPROVED || 'false' }}
+      REDDIT_USER_AGENT: ${{ vars.REDDIT_USER_AGENT || 'AIContentFactory/1.0' }}
+      REDDIT_API_APPROVED: ${{ vars.REDDIT_API_APPROVED || 'false' }}
+      MOTIONSTUDIO_FACTORY_REPOSITORY: dfgfrggerrttt-maker/YouTube-Automation-Factory
+      MOTIONSTUDIO_RENDERER_PRIVATE_REF: ${{ inputs.private_ref }}
+      MOTIONSTUDIO_RENDERER_DISPATCH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout public runner
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout private AI Content Factory source
+        id: private
+        uses: actions/checkout@v4
+        with:
+          repository: dfgfrggerrttt-maker/YouTube-Automation-Factory
+          ref: ${{ inputs.private_ref }}
+          token: ${{ secrets.PRIVATE_FACTORY_READ_TOKEN }}
+          path: private-src
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compile private factory and run offline regression tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/private-src
+        run: |
+          python -m compileall -q private-src/ai_factory
+          python -m unittest discover -s private-src/ai_factory/tests -v
+
+      - name: Install FFmpeg for production validation
+        if: ${{ inputs.mode == 'daily' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Validate production secrets
+        if: ${{ inputs.mode == 'daily' }}
+        env:
+          PRIVATE_FACTORY_WRITE_TOKEN: ${{ secrets.PRIVATE_FACTORY_WRITE_TOKEN }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_REVIEW_CHAT_ID: ${{ secrets.TELEGRAM_REVIEW_CHAT_ID }}
+          TELEGRAM_APPROVER_IDS: ${{ secrets.TELEGRAM_APPROVER_IDS }}
+        run: |
+          python - <<'PY'
+          import os
+          required = [
+              "PRIVATE_FACTORY_WRITE_TOKEN", "SUPABASE_URL",
+              "SUPABASE_SERVICE_ROLE_KEY", "GEMINI_API_KEY",
+              "TELEGRAM_BOT_TOKEN", "TELEGRAM_REVIEW_CHAT_ID",
+              "TELEGRAM_APPROVER_IDS",
+          ]
+          missing = [name for name in required if not os.getenv(name)]
+          if missing:
+              raise SystemExit("Missing public-runner Actions secrets: " + ", ".join(missing))
+          print("Required production secrets are present.")
+          PY
+
+      - name: Run private AI Technology production cycle
+        if: ${{ inputs.mode == 'daily' }}
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_REVIEW_CHAT_ID: ${{ secrets.TELEGRAM_REVIEW_CHAT_ID }}
+          TELEGRAM_APPROVER_IDS: ${{ secrets.TELEGRAM_APPROVER_IDS }}
+          PRODUCT_HUNT_API_TOKEN: ${{ secrets.PRODUCT_HUNT_API_TOKEN }}
+          REDDIT_CLIENT_ID: ${{ secrets.REDDIT_CLIENT_ID }}
+          REDDIT_CLIENT_SECRET: ${{ secrets.REDDIT_CLIENT_SECRET }}
+          PRIVATE_FACTORY_WRITE_TOKEN: ${{ secrets.PRIVATE_FACTORY_WRITE_TOKEN }}
+          MOTIONSTUDIO_FACTORY_WRITE_TOKEN: ${{ secrets.PRIVATE_FACTORY_WRITE_TOKEN }}
+          MOTIONSTUDIO_FACTORY_SOURCE_SHA: ${{ steps.private.outputs.commit }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          import contextlib
+          import io
+          from ai_factory.pipeline import run_daily
+
+          # This repository is public. Keep generated topics, HTML, API responses,
+          # video metadata and tracebacks out of public Actions logs.
+          sink = io.StringIO()
+          try:
+              with contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+                  run_daily()
+          except Exception as exc:
+              print("Private production cycle failed: " + type(exc).__name__)
+              raise SystemExit(1)
+          print("Production completed. The private video was sent to the configured Telegram review chat.")
+          PY
