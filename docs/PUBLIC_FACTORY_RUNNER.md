@@ -6,8 +6,8 @@ factory code, configuration, queued HTML, releases and Supabase-backed productio
 
 ## Workflows
 
-- **Private AI Factory Orchestrator**: manually validate the private branch, or run one
-  AI Technology production cycle. It does not publish to YouTube.
+- **Private AI Content Factory - Main Workflow**: dispatches the AI Technology channel every day at 00:20 Asia/Baghdad (21:20 UTC).
+- **Private AI Factory Orchestrator**: manually validate the private branch, or run one AI Technology production cycle. It does not publish to YouTube.
 - **Private AI Factory Telegram Approval Poller**: polls Telegram callbacks every five
   minutes and rebuilds revision requests through the existing public MotionStudio renderer.
 
@@ -50,7 +50,5 @@ values in workflow YAML, source files, logs, or chat messages.
 4. After validation succeeds and the required secrets are present, run `daily`.
 5. Confirm the generated video arrives in the configured Telegram review chat.
 
-The orchestrator is manual-only until its first live run is verified. The Telegram poller
-retains its five-minute schedule. YouTube publishing is intentionally not moved into this
-public workflow and remains separately gated by the private publisher's explicit
+The Main Workflow keeps the configured daily 00:20 Asia/Baghdad schedule and dispatches the channel workflow on this same public runner. The Telegram poller retains its five-minute schedule. The channel workflow can also be started manually in validate or daily mode. YouTube publishing is intentionally not moved into this public workflow and remains separately gated by the private publisher's explicit
 `ENABLE_LIVE_PUBLISHING=true` switch.
