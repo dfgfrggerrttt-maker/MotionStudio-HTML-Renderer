@@ -1,0 +1,32 @@
+name: Private AI Content Factory - Main Workflow
+
+on:
+  workflow_dispatch:
+  schedule:
+    # 00:20 Asia/Baghdad (UTC+3), matching the factory's configured daily cycle.
+    - cron: "20 21 * * *"
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: private-ai-factory-main
+  cancel-in-progress: false
+
+jobs:
+  dispatch-ai-technology:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch the AI Technology channel workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REPOSITORY: ${{ github.repository }}
+        run: |
+          gh workflow run private-ai-factory-orchestrator.yml \
+            --repo "$TARGET_REPOSITORY" \
+            --ref main \
+            -f mode=daily \
+            -f private_ref=ai-content-factory-integration
+          echo "Dispatched AI Technology channel workflow on the public runner."
